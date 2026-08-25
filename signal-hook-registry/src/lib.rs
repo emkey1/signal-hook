@@ -65,18 +65,24 @@
 extern crate errno;
 extern crate libc;
 
+#[cfg(feature = "aok-embedded")]
+mod aok_embedded;
 mod half_lock;
 mod vec_map;
 
 use std::io::Error;
 use std::mem;
 use std::ptr;
+#[cfg(not(feature = "aok-embedded"))]
 use std::sync::atomic::{AtomicPtr, Ordering};
 // Once::new is now a const-fn. But it is not stable in all the rustc versions we want to support
 // yet.
+#[cfg(not(feature = "aok-embedded"))]
 #[allow(deprecated)]
 use std::sync::ONCE_INIT;
-use std::sync::{Arc, Once};
+#[cfg(not(feature = "aok-embedded"))]
+use std::sync::Once;
+use std::sync::Arc;
 
 use errno::Errno;
 #[cfg(not(windows))]
@@ -308,11 +314,21 @@ struct GlobalData {
     race_fallback: HalfLock<Option<Prev>>,
 }
 
+#[cfg(not(feature = "aok-embedded"))]
 static GLOBAL_DATA: AtomicPtr<GlobalData> = AtomicPtr::new(ptr::null_mut());
+#[cfg(not(feature = "aok-embedded"))]
 #[allow(deprecated)]
 static GLOBAL_INIT: Once = ONCE_INIT;
 
+// iSH-AOK embedded mode: one GlobalData per native-program run, because the
+// OS-level handler installation this crate remembers is per guest task there,
+// not per process. See src/aok_embedded.rs.
+#[cfg(feature = "aok-embedded")]
+static GLOBAL_DATA_PER_INVOCATION: aok_embedded::PerInvocation<GlobalData> =
+    aok_embedded::PerInvocation::new();
+
 impl GlobalData {
+    #[cfg(not(feature = "aok-embedded"))]
     fn get() -> &'static Self {
         let data = GLOBAL_DATA.load(Ordering::Acquire);
         // # Safety
@@ -321,6 +337,7 @@ impl GlobalData {
         // * It is _never_ modified (apart for interior mutability, but that one is fine).
         unsafe { data.as_ref().expect("We shall be set up already") }
     }
+    #[cfg(not(feature = "aok-embedded"))]
     fn ensure() -> &'static Self {
         GLOBAL_INIT.call_once(|| {
             let data = Box::into_raw(Box::new(GlobalData {
@@ -334,6 +351,26 @@ impl GlobalData {
             assert!(old.is_null());
         });
         Self::get()
+    }
+    // The aok-embedded twins. `get` keeps the stock contract (async-signal-
+    // safe, "must already exist"): the handler that calls it can only have
+    // been installed by a `register()` of the same run, whose `ensure` created
+    // this run's instance.
+    #[cfg(feature = "aok-embedded")]
+    fn get() -> &'static Self {
+        GLOBAL_DATA_PER_INVOCATION
+            .find()
+            .expect("We shall be set up already")
+    }
+    #[cfg(feature = "aok-embedded")]
+    fn ensure() -> &'static Self {
+        GLOBAL_DATA_PER_INVOCATION.get_or_init(|| GlobalData {
+            data: HalfLock::new(SignalData {
+                signals: VecMap::new(),
+                next_id: 1,
+            }),
+            race_fallback: HalfLock::new(None),
+        })
     }
 }
 

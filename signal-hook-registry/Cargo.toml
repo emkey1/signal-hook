@@ -18,6 +18,15 @@ rust-version = "1.26"
 travis-ci = { repository = "vorner/signal-hook" }
 maintenance = { status = "actively-developed" }
 
+[features]
+# iSH-AOK embedded mode: key this crate's process-global registration state by
+# the native-program invocation that created it, because in iSH-AOK many
+# program runs share one host process and signal handlers are per guest task.
+# Links against nlibc_invocation_token() from iSH-AOK's libc shim, so this
+# only builds inside an iSH-AOK app link. See src/aok_embedded.rs. Raises the
+# effective MSRV of the crate well past 1.26 (it uses const Mutex::new).
+aok-embedded = []
+
 [dependencies]
 libc = "^0.2"
 errno = ">=0.2, <0.4"
